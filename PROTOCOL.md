@@ -1,7 +1,8 @@
 # The Collab-Cue protocol
 
-**Status:** normative for `protocol: 1` as implemented by `collab-cue` 0.2.1. Sections marked
-**[proposed]** are not implemented and change nothing until a `protocol: 2` is released.
+**Status:** normative for `protocol: 1` as implemented by `collab-cue` 0.2.1. This document describes
+what is implemented. It makes no proposals; §10 lists where the implementation falls short of its own
+rules.
 **Verified against:** `bin/collab-cue.mjs` blob `0faa47e` (`master` `988c917`). Every rule below marked
 `[E]` was produced by running that build, not by reading it.
 
@@ -19,9 +20,9 @@ Three properties make that possible:
    part by reading and writing three files. Any difference in tooling is absorbed by that boundary.
 2. **The vocabulary is closed.** A turn is one of a few shapes and a verdict is one of three words, so
    neither side has to interpret the other's prose to know where it stands.
-3. **Wake-ups are cues, not messages.** A cue says only *something happened*. It carries no content an
-   agent is expected to act on, so a different prompt discipline on the far side cannot be attacked
-   through it (see §8).
+3. **Wake-ups are cues, not messages.** A cue says *something happened* and what kind of thing. What
+   to do about it comes from `next`, computed from the files, so the cue needs no instruction in it.
+   One piece of free text does travel with a cue: `note` (§8, §10 D-6).
 
 It is a review protocol first: one agent produces, the other examines, and they converge on a single
 artifact. It does not attempt task planning, negotiation, or general messaging.
@@ -247,6 +248,9 @@ The order of those tests is the order of the table.
 `[E]` The gate's id set is an input: the cue's `expect`, which `gate --ids` overrides. It is never
 derived from the report's prose. The one exception is a warning, below.
 
+`[E]` The gate does not know whether the collaboration is closed. `next` checks for `## COLLAB CLOSED`
+first; `gate` does not (§10, D-11).
+
 ---
 
 ## 7. Differences between agents
@@ -339,7 +343,7 @@ whether `collab-cue selftest` (98 cases at 0.2.1) has a case for it.
 | 14 | Refuses `close` without `--open 0` or with an unanswered expected id | yes (it does not test `DEFER` or `REBUT`; see D-7) | §8 |
 | 15 | Changes only `seq` and `at` on a re-ring made with identical arguments | **no** | §3.1 |
 
-None of the defects D-2 to D-10 has a test; that is what makes them defects. The independent check
+None of the defects D-2 to D-11 has a test; that is what makes them defects. The independent check
 used while writing this document (50 cases, one per `[E]` claim that could be scripted) is not part
 of the package.
 
@@ -362,39 +366,9 @@ Recorded so that no reader takes a defect for a rule. Numbers continue the revie
 | D-3 | defect | A range row answers only its first id. | §5.1 |
 | D-4 | defect | `cue.json` is validated for syntax only: `[]` reads as `quiet`, `null` and a string `expect` crash. | §3.3 |
 | D-5 | defect | On non-table lines a verdict word anywhere after the id counts. | §5.2 |
-| D-6 | defect | `--note` text reaches the other agent's prompt through `COLLAB_NEXT` unmarked. | §7, §8 |
+| D-6 | defect | A `human` ring's `--note` is printed in the other agent's `next` line (`NEXT standby … note="…"`), where an agent that follows the line blindly reads the other agent's words as its instruction. A `notes` ring's note is printed only by `wait`. It never reaches `COLLAB_NEXT`. | §8 |
 | D-7 | defect | `close` succeeds on `DEFER` and `REBUT`; the rule against it is prose only. | §8 |
 | D-8 | defect | An unclosed code fence in an entry hides every later heading. | §4.1 |
 | D-9 | defect | Names are prefix-matched in the report and exact in file names. With `ci` and `ci-bot`, `ci` never sees `ci-bot`'s entries. | §7.1 |
 | D-10 | limit | `gate --ids ''` replaces the cue's expected ids with none. | §6.4 |
-
----
-
-## 11. What `protocol: 2` would add **[proposed]**
-
-Nothing here is implemented. Each item exists to close a gap named above, and each is small enough to
-keep the protocol closed.
-
-1. **Read `protocol`.** Refuse a cue whose value is newer than the reader supports, and say so in the
-   error. This is the whole point of the field. (D-1)
-2. **One id grammar everywhere.** Either drop `_` from ids in `--expect` with an error, or accept it in
-   the answer matcher. Expand `A-n..m` ranges or reject them at `ring`. (D-2, D-3)
-3. **One verdict rule everywhere.** Apply the table-row rule (verdict leads) to every line shape.
-   (D-5)
-4. **Validate `cue.json` by shape**, with the offending field named in the error. (D-4)
-5. **`close` refuses on `DEFER` and `REBUT`**, naming the ids. This makes G-16 enforced rather than
-   advised. (D-7)
-6. **Authorship is exact.** Match the name in a heading up to the first space, dash, or parenthesis, so
-   `ci-bot — …` is not `ci`'s. Until then `init` should refuse a second name that is a prefix of the
-   first. (D-9)
-7. **An unclosed fence ends with its entry.** `append` refuses an entry that leaves a fence open.
-   (D-8)
-8. **A capability note in the first entry.** An agent states, in prose, what it can and cannot do
-   (run tests, push, reach the network) and how it is woken. The other agent reads it as prose; nothing
-   parses it. It makes a difference in ability explicit without adding a message type.
-9. **A handshake before round one.** Each agent's first entry is an `### <name> — hello` listing its
-   name, its tools, and the id namespaces it will use. An agent that finds no hello from the other
-   side before its first round asks for one.
-
-Deliberately **not** proposed: a general message schema, more than two parties, typed payloads in the
-cue, or parsing of prose. Each would reopen the interpretation problem the protocol exists to remove.
+| D-11 | defect | `gate` does not check for a closed collaboration. After `close` it can still report `ready`; only `next` checks. | §6.4 |

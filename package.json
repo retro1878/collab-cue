@@ -9,6 +9,7 @@
   "files": [
     "bin",
     "README.md",
+    "PROTOCOL.md",
     "LICENSE"
   ],
   "scripts": {
