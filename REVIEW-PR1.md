@@ -556,3 +556,37 @@ the read-only extractions under `_pr-review/recheck/`.
 2. N3, N4, N5 are small and belong in the same PR; N5 restores a guarantee the PR #1 body claims.
 3. Publish 0.2.1 or revert the version bump, so `npx collab-cue` and `master` agree.
 4. Fix the global `[user]` block (P-4) before committing anywhere else from this machine.
+
+---
+
+## Corrections — 2026-11-30 (DSH), second pass
+
+Written while turning this review into `PROTOCOL.md` (merged to `master` as `c5237bb`). Checking each
+claim against the CLI before publishing it found three errors **in this document**. Nothing above is
+edited; each is corrected here.
+
+| # | Where above | What was written | What is true | Evidence |
+| :-- | :-- | :-- | :-- | :-- |
+| X-1 | N6 (`:368`), §N6 (`:465`), E-30 (`:538`) | `--note` text "reaches the other agent's prompt through `COLLAB_NEXT`"; E-30: "note text present in `COLLAB_NEXT`" | **Not observed.** A `notes` ring's note appears only in `wait` output. A `human` ring's note appears in the other agent's `next` line (`NEXT standby … note="…"`), but `watch` never runs the agent on `standby`. The note never reaches `COLLAB_NEXT`. The exposure is real and about half the size claimed: the `standby` line and `wait`, not the prompt path. | E-40 |
+| X-2 | E-30 (`:538`) | "note text present in `COLLAB_NEXT`" | The S7 probe printed `128`, a **length**. It never checked whether the note was inside. The register recorded an observation that was not made. This is the evidence-tag rule (`[E]` = verified) broken by the reviewer writing it. | re-read of the S7 output in this session |
+| X-3 | N7 (`:369`), §N7 | prefix names "confuse authorship"; "a known limit, not a new finding" | **Understated, and it is a defect.** With agents `ci` and `ci-bot`: when `ci-bot` writes, the heading `ci-bot — …` matches `ci` as a prefix, so `ci` reads it as its own. `gate --as ci` → `waiting-for-counterpart`, `next --as ci` → `wait`, `tail --as ci` → `""`. **`ci` is never asked to review `ci-bot`'s entries.** The reverse direction works. In a two-agent run the exchange stalls after `ci-bot`'s first entry. | E-41 |
+| X-4 | §Recommendation, §1 table | — | Omitted: `gate` does not check for a closed collaboration (`ready=yes` after `close`; only `next` checks). Now `PROTOCOL.md` D-11. | E-42 |
+
+Also recorded, documentation only: `README.md:20` (at `c5237bb`) says `tail` gives "everything since the
+counterpart's last entry". Observed: it prints the counterpart's latest *consecutive run* only, and `""`
+when you wrote last. `tail --help` states it correctly; the README line does not. `PROTOCOL.md` §6.1 uses the help
+text's wording. Not changed (README edits were out of scope for the spec PR).
+
+### Verification register (this section)
+
+| Tag | How established | Observed |
+| :-- | :-- | :-- |
+| E-40 | `note-path.mjs` against blob `0faa47e`: one `notes` ring and one `human` ring, each with a marker note; then `next`, `status`, `status --json`, `gate`, `wait`, `watch --exec` (printing `COLLAB_NEXT`), and the ringer's `next` | `notes`: note shown by `wait` only (5 of 6 other views false). `human`: note shown by `next` for the other agent (`standby`) and for the ringer (`human`), and by `wait`; `watch` ran the agent 0 times. `COLLAB_NEXT` never contained it. |
+| E-41 | `prefix.mjs` against blob `0faa47e`: both writers, em-dash and hyphen headings, gate/next/tail for both names, plus a two-turn conversation | as quoted in X-3; in the conversation, `ci`'s `next` after `ci-bot` wrote was `NEXT wait reason=waiting-for-counterpart` |
+| E-42 | `closed-gate.mjs` against blob `0faa47e`: a full round, then `close --open 0`, report aged | `gate --as dsh` → `ready=yes` exit 0; `next --as dsh` and `next --as amy` → `NEXT closed` |
+
+**On the numbers in this file.** Section 1 of the previous pass says `988c917`'s selftest has 98 cases;
+that is counted from output and stands. (An earlier draft of that line said 71, from counting `t(` calls
+in the source; it was corrected in the same pass.) Two more counts were wrong in drafts of
+`PROTOCOL.md` and fixed before its merge: "every conformance rule has a selftest" (3 of 15 do not), and
+"375 lines" in the PR body (374). Same rule each time: count the output, never the source.
