@@ -1017,10 +1017,13 @@ function cmdAppend({ root, report, as, file }) {
   if (odd.length) refuse(`refusing to append: answer row id(s) outside the grammar [A-Za-z]+-[0-9]+: ${odd.join(', ')} (the gate could never match them)`);
 
   // Task rows: each state is written by one role, so "I did it" (worker: DONE) and "I accept it"
-  // (master: ACCEPTED) can never be the same word on the same task.
+  // (master: ACCEPTED) can never be the same word on the same task. Tasks exist only under a master.
+  // In a peer project (role null) there are no task states to police, and the words below are free
+  // prose: the role check must not run. It did, and refused `| **G-13** | ACCEPTED (your REBUT) |`,
+  // the row that closed the design round in the report this tool was built from.
   const role = roleOf(readCue(p.cue), as);
-  const known = tasks(existing);
-  for (const i of scan(body).live) {
+  const known = role ? tasks(existing) : new Map();
+  for (const i of role ? scan(body).live : []) {
     const line = lines[i];
     const cells = rowCells(line);
     if (!cells || cells.length < 2) continue;
@@ -1133,7 +1136,16 @@ function runCli(argv, { stdin = '', exec } = {}) {
 function cmdSelftest() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'collab-cue-'));
   const cases = [];
-  const t = (name, ok) => cases.push({ name, ok: Boolean(ok) });
+  // A case is `t(name, ok)` or `t(name, () => ok)`. The function form turns an exception inside the
+  // case into a FAILURE with its message, instead of aborting the whole suite. Three times a case was
+  // placed above a helper it used (`initMaster`), the run died on a `const` error, printed no result
+  // line, and the suite read as empty rather than broken. The try/catch below the cases is the net
+  // for everything else.
+  const t = (name, ok) => {
+    if (typeof ok !== 'function') { cases.push({ name, ok: Boolean(ok) }); return; }
+    try { cases.push({ name, ok: Boolean(ok()) }); }
+    catch (e) { cases.push({ name, ok: false, why: e?.message ?? String(e) }); }
+  };
   const run = (args, stdin) => runCli([...args, '--root', dir], { stdin });
   const rd = (f) => fs.readFileSync(path.join(dir, f), 'utf8');
   const cue = () => JSON.parse(rd('collab/cue.json'));
@@ -1409,6 +1421,8 @@ a${String.fromCharCode(code)}b
     const v = (line) => isAnswered([line], 'R-1');
     t('a verdict word inside prose is not a verdict (D-5)', !v('- R-1: cannot ACCEPT yet, deciding next round') && !v('R-1: will REBUT next round if needed') && !v('- R-1 ACCEPTED'));
     t('a verdict that follows the id is a verdict, in every line shape (D-5)', v('- R-1 ACCEPT fixed in a1b2c3') && v('- R-1: ACCEPT, fixed') && v('- **R-1** ACCEPT fixed') && v('R-1 DEFER need the human') && v('R-1: REBUT because') && v('- R-1 — ACCEPT'));
+    t('in a table row the verdict must lead the second cell', v('| **R-1** | ACCEPT (with nits) | x |') && v('| **R-1** | DEFER: need the human | x |') && !v('| **R-1** | ACCEPTED (your REBUT) | x |') && !v('| **R-1** | DEFERRED | x |') && !v('| **R-1** | accept | x |'));
+    t('a severity in the second cell makes the row a finding, not an answer', !v('| **R-1** | H | broken | fix |') && !v('| **R-1** | M | broken |') && !v('| **R-1** | L | broken |'));
 
     /* cue.json is checked by shape, not only by syntax (D-4) */
     const badCue = (json, cmd) => { fresh(); fs.writeFileSync(path.join(dir, 'collab/cue.json'), json); return run(cmd); };
@@ -1490,6 +1504,21 @@ a${String.fromCharCode(code)}b
     t('close succeeds once every task is ACCEPTED', run(['close', '--as', 'boss', '--open', '0']).code === 0);
     t('watch treats work and rule as turns, but never dispatch', owed({ action: 'work' }) && owed({ action: 'rule' }) && !owed({ action: 'dispatch' }) && !owed({ action: 'wait' }));
 
+    /* a regression from protocol 2 (found 2026-11-30): peer review must still work */
+    t('a task word is free prose in a peer project (append does not police roles there)', (() => {
+      // The role check ran with no role, and refused every task word in a peer review, including
+      // `| **G-13** | ACCEPTED (your REBUT) |`, the row that closed the design round in the origin
+      // report. Every selftest passed while it was broken: none wrote a task word in a peer project.
+      fresh(); run(['init']);
+      const a = app('dsh', '### DSH — verdicts\n| **G-13** | ACCEPTED (your REBUT) | Surface expands |\n| **R-1** | DONE | fine |\n| **R-2** | TODO | later |\n');
+      const b = app('amy', '### Amy — x\n| **R-3** | HELD | prose |\n');
+      return a.code === 0 && b.code === 0 && /ACCEPTED/.test(rd('PROJECT_REPORT.md'));
+    })());
+    t('the same words are still policed under a master', (() => {
+      initMaster('boss');
+      return app('alice', '### alice — x\n| **R-1** | DONE | prose |\n').code === 1 && app('alice', '### alice — y\n| **R-2** | TODO | alice | later |\n').code === 1;
+    })());
+
     /* a task the master holds back (W13) and one shape for every task row (W5) */
     initMaster('boss');
     t('the master may HELD a task that needs another', app('boss', `### boss — b\n${backlog}| **T-1** | TODO | alice | a |\n| **T-3** | HELD | bob | needs T-1 |\n`).code === 0);
@@ -1557,14 +1586,19 @@ a${String.fromCharCode(code)}b
     t('a missing report is a clean error', (() => { const r = runCli(['ring', '--as', 'a', '--root', path.join(dir, 'none')]); return r.code === 2 && !/\n\s+at /.test(r.err); })());
     fs.writeFileSync(path.join(dir, 'collab/cue.json'), '{bad');
     t('a corrupt cue is an error, not quiet', run(['status', '--as', 'me']).code === 2);
+  } catch (e) {
+    // The suite itself broke: a case used something not defined yet, or threw. Say so as a failed
+    // case, so the run never ends with no result line and never reads as "pass (0)".
+    cases.push({ name: `THE SUITE CRASHED: ${e?.message ?? String(e)}`, ok: false });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 
   const failed = cases.filter((c) => !c.ok);
-  for (const c of cases) io.out(`SELFTEST ${c.ok ? 'PASS' : 'FAIL'} ${c.name}\n`);
-  io.out(`SELFTEST RESULT ${failed.length ? `fail=${failed.length}` : `pass (${cases.length})`}\n`);
-  throw new Exit(failed.length ? 1 : 0);
+  for (const c of cases) io.out(`SELFTEST ${c.ok ? 'PASS' : 'FAIL'} ${c.name}${c.why ? ` (${c.why})` : ''}\n`);
+  const tooFew = cases.length < 150 ? ` INCOMPLETE: only ${cases.length} cases ran` : '';
+  io.out(`SELFTEST RESULT ${failed.length || tooFew ? `fail=${failed.length}${tooFew}` : `pass (${cases.length})`}\n`);
+  throw new Exit(failed.length || tooFew ? 1 : 0);
 }
 
 /* ------------------------------------------------------------------ main */

@@ -1,31 +1,32 @@
 # The Collab-Cue protocol
 
-**Status:** normative for `protocol: 1` as implemented by `collab-cue` 0.2.1. This document describes
-what is implemented. It makes no proposals; §10 lists where the implementation falls short of its own
-rules.
-**Verified against:** `bin/collab-cue.mjs` blob `0faa47e` (`master` `988c917`). Every rule below marked
-`[E]` was produced by running that build, not by reading it.
+**Status:** normative for `protocol: 2` as implemented by `collab-cue`. This document describes
+what is implemented and makes no proposals. Section 11 lists where the implementation falls short.
+**Verified against:** `bin/collab-cue.mjs`. Every rule marked `[E]` has a case in `selftest` or in
+`probes/` that was run against that build, not read from it.
+**Protocol 1** is a subset: a project with no master behaves exactly as before, and a `protocol: 1`
+cue is still read.
 
 ---
 
 ## 1. What this is
 
-Collab-Cue is a language for two agents that must produce and review work together but do not share a
+Collab-Cue is a language for agents that must produce and review work together but do not share a
 harness, a model, a vendor, or a tool chain. It lets them collaborate despite those differences by
 moving every shared fact into files.
 
-Three properties make that possible:
+1. **The files are the contract; the CLI is a convenience.** An agent with no shared tooling can
+   take part by reading and writing three files.
+2. **The vocabulary is closed.** A verdict is one of three words; a task is in one of eight states;
+   `next` prints one of nine actions. Nothing else is parsed.
+3. **Wake-ups are cues, not messages.** What to do comes from `next`, computed from the files.
 
-1. **The files are the contract; the CLI is a convenience.** An agent with no shared tooling can take
-   part by reading and writing three files. Any difference in tooling is absorbed by that boundary.
-2. **The vocabulary is closed.** A turn is one of a few shapes and a verdict is one of three words, so
-   neither side has to interpret the other's prose to know where it stands.
-3. **Wake-ups are cues, not messages.** A cue says *something happened* and what kind of thing. What
-   to do about it comes from `next`, computed from the files, so the cue needs no instruction in it.
-   One piece of free text does travel with a cue: `note` (§8, §10 D-6).
+It comes in two kinds:
 
-It is a review protocol first: one agent produces, the other examines, and they converge on a single
-artifact. It does not attempt task planning, negotiation, or general messaging.
+| Kind | Set up with | Who | For |
+| :-- | :-- | :-- | :-- |
+| Peer review | `init` | two equals | converging on one document |
+| Master and workers | `init --master <name>` | one master, any number of workers | producing work and ruling on it |
 
 ---
 
@@ -33,28 +34,25 @@ artifact. It does not attempt task planning, negotiation, or general messaging.
 
 | Term | Meaning |
 | :-- | :-- |
-| **agent** | One participant, named by a string. Exactly two take part. |
-| **name** | An agent's identifier: `[A-Za-z0-9_-]+`. Given as `--as` or the `COLLAB_AS` environment variable. |
+| **agent** | A participant, named by `[A-Za-z0-9_-]+`, folded to lower case. |
+| **master** | The agent that hands out tasks and rules on them. Absent in a peer review. |
+| **worker** | Every other agent under a master. Workers talk to the master only. |
 | **report** | The artifact of record: a Markdown file, `PROJECT_REPORT.md` by default. |
-| **entry** | One turn. A `### ` heading followed by body lines, ending where the next entry begins. |
-| **turn** | One agent's consecutive entries since the other last wrote. An agent may write several entries in a row; together they are that agent's latest turn. |
-| **finding** | A numbered objection, raised by one agent for the other to answer. |
-| **id** | A finding's label: `[A-Za-z]+-[0-9]+`, for example `R-1`, `G-13`, `P-3`. |
-| **namespace** | The letter part of an id. A convention, not enforced: `R-` findings raised by the requester, `G-` findings about the requester's own work, `P-` proposals about the process. |
-| **verdict** | An agent's answer to an id: `ACCEPT`, `REBUT`, or `DEFER`. |
-| **cue** | The doorbell. `collab/cue.json`. Last writer wins. |
-| **settle window** | 180 seconds after the report's last write, during which the gate reports `still-changing`. |
-| **human** | The person both agents report to. Not a participant; the only source of decisions, secrets, and permission for irreversible actions. |
+| **entry** | One turn's writing: a `### ` heading and the lines until the next one. |
+| **turn** | One agent's consecutive entries since another agent last wrote. |
+| **task** | A unit of work, with an id `T-n`, one worker, and a state. |
+| **finding** | A numbered objection for another agent to answer. |
+| **verdict** | An agent's answer to a finding: `ACCEPT`, `REBUT` or `DEFER`. |
+| **cue** | The doorbell. `collab/cue.json`. |
+| **settle window** | 180 seconds after the report's last write. |
 
 ---
 
 ## 3. The files
 
-All state lives in the project root.
-
 ```
 PROJECT_REPORT.md          the artifact of record; append-only at the tail
-collab/cue.json            the doorbell
+collab/cue.json            the doorbell, and the rings not yet consumed
 collab/ack.<name>.json     what that agent has consumed
 collab/state.<name>.json   that agent's reviewed hash and round counter
 ```
@@ -62,74 +60,57 @@ collab/state.<name>.json   that agent's reviewed hash and round counter
 ### 3.1 `cue.json` `[E]`
 
 ```json
-{ "protocol": 1, "seq": 1, "from": "dsh", "kind": "notes", "note": "…",
-  "sha": "<64 hex>", "at": "<ISO 8601>", "final": true, "expect": ["R-1"] }
+{ "protocol": 2, "seq": 3, "from": "alice", "to": "boss", "kind": "notes", "note": "",
+  "sha": "<64 hex>", "at": "<ISO 8601>", "final": true, "expect": [], "master": "boss",
+  "rings": [ { "seq": 2, "from": "bob", "to": "boss", "kind": "notes", "note": "", "final": true, "expect": [], "sha": "<64 hex>", "at": "<ISO 8601>" } ] }
 ```
 
 | Field | Type | Meaning |
 | :-- | :-- | :-- |
-| `protocol` | integer | Always `1`. **Written, never read** (§10, D-1). |
-| `seq` | integer | Increments on every `ring`. A re-ring for unchanged bytes still advances it. |
-| `from` | name or `null` | Who rang. `null` before the first ring. |
-| `kind` | `notes` or `human` | `human` means the ringer is waiting on the human, not on the other agent. Absent before the first ring. |
-| `note` | string | Free text. A label for a human, **not** an instruction (§8). |
-| `sha` | 64 hex or `null` | SHA-256 of the report's raw bytes at the moment of the ring. |
+| `protocol` | integer | `2`. A cue from a newer protocol is refused, naming both versions. |
+| `seq` | integer | Increments on every ring. |
+| `from` | name or `null` | Who rang. |
+| `to` | name or absent | Who it is for. Absent in a peer review. |
+| `master` | name or absent | The master. Absent in a peer review. Survives every ring. |
+| `kind` | `notes` or `human` | `human` means the ringer is waiting on the human. |
+| `note` | string | Free text. A label, never an instruction. |
+| `sha` | 64 hex or `null` | SHA-256 of the report's raw bytes at the ring. |
 | `at` | ISO 8601 or `null` | When it rang. |
 | `final` | boolean | The ringer has stopped writing. |
 | `expect` | array of id | Ids the **ringer** gave a verdict for in its latest turn. |
+| `rings` | array | Recent rings, newest last. The newest 40 are kept. |
 
 ### 3.2 `ack.<name>.json` and `state.<name>.json` `[E]`
 
 ```json
-{ "sha": "<64 hex>", "seq": 1, "at": "<ISO 8601>" }
-{ "lastReviewedSha": "<64 hex>", "at": "<ISO 8601>", "round": 1 }
+{ "sha": "<64 hex>", "seq": 3, "at": "<ISO 8601>" }
+{ "lastReviewedSha": "<64 hex>", "at": "<ISO 8601>", "round": 2 }
 ```
-
-`ack` records the cue the agent consumed, by both `sha` and `seq`. `state` records the report hash the
-agent last reviewed and how many times it has done so.
 
 ### 3.3 File rules
 
-1. **`cue.json` is written only by `ring`; it is never queued.** A ring replaces the previous cue. `[E]`
-2. **Every JSON write is atomic:** a reader sees the old file or the new one, never a partial one. `[E]`
-3. **A file that exists but is not valid JSON is a hard error** (exit 2), never silence. `[E]`
-4. **Hand-editing is allowed** because the files are the contract. An agent without the CLI may write
-   them directly, and must keep these shapes exactly. §10, D-4 lists the shapes the CLI does not check.
+1. **Every JSON write is atomic.** `[E]`
+2. **`cue.json` is checked by shape, not only by syntax.** `[]`, `null` and a wrong-typed field are
+   errors that name the field; none reads as "quiet". `[E]`
+3. **Rings are addressed and they stack.** `status` reports `rung` while any ring addressed to the
+   agent is newer than its ack. A second worker's report does not hide the first. `[E]`
+4. **Names are case-insensitive everywhere.** `DSH` and `dsh` are one agent. A file spelled
+   `ack.DSH.json` made before this rule is still found. `[E]`
 
 ---
 
 ## 4. Entries
 
-### 4.1 Structure
-
-```
-### <name> — <title>
-<body>
-```
-
-1. **The first non-blank line is the entry's heading** and it must be at level 3. `[E]`
-2. **The heading starts with the author's name**, ending at a word boundary: `DSH — round 2`,
-   `DSH-2 — …`, and `DSH (Reviewer) — …` are all `dsh`; `DSHS — …` is not. `[E]`
-3. **`Correction (<name>) — …` is read as `<name> — …`.** It is the sanctioned form for a correction
-   block (§7.3). `[E]`
-4. **No second `### ` heading inside an entry.** Sub-headings are `####` or deeper. `[E]`
-5. **A `### ` inside a fenced code block (``` or ~~~) is not a heading.** `[E]`
-6. **Entries are appended at end of file, never inserted.** The report is append-only at the tail;
-   the body above the log may be rewritten, past entries may not. `[E]`
-7. **ASCII control bytes are refused**, including NUL, VT, FF and DEL. TAB, LF and CR are allowed. `[E]`
-8. **Every entry ends with a newline.** `[E]`
-
-### 4.2 What goes in an entry
-
-An entry may contain prose of any kind. The protocol recognises exactly three things inside one:
-
-| Element | Line shape | Raised by |
-| :-- | :-- | :-- |
-| a **finding** | `\| **R-1** \| H \| what is wrong \| what would fix it \|` | the reviewer |
-| a **verdict** | `\| **R-1** \| ACCEPT \| why, with evidence \|` | the agent answering |
-| a **metrics line** | `Round metrics: rounds=… \| findings opened=… \| …` | either |
-
-Everything else is for a human reader and is not parsed.
+1. **The first non-blank line is the entry's heading**, at level 3. `[E]`
+2. **The heading's first word is the author's name**, case-insensitively: `### DSH (Reviewer) — …`
+   is `dsh`; `### DSH-2 — …` is an agent named `dsh-2`. `Correction (<name>) — …` is `<name>`. `[E]`
+3. **`append` refuses a heading that does not name `--as`.** `[E]`
+4. **No second `### ` heading inside an entry.** `[E]`
+5. **A `### ` inside a fenced code block is not a heading, and a fence ends with its entry.**
+   `append` refuses an entry that leaves a fence open. `[E]`
+6. **Entries are appended at end of file.** `[E]`
+7. **ASCII control bytes are refused**: NUL, VT, FF, DEL and the rest, except TAB, LF and CR. `[E]`
+8. **Line endings are normalised to LF.** `[E]`
 
 ---
 
@@ -137,238 +118,212 @@ Everything else is for a human reader and is not parsed.
 
 ### 5.1 Ids
 
-An id is `[A-Za-z]+-[0-9]+`. It is matched as a whole token: `R-1` is not answered by a row for
-`R-10`. `[E]`
+An id is `[A-Za-z]+-[0-9]+`: `R-1`, `G-13`, `T-4`. It is matched as a whole token. `ring` and
+`append` refuse an id outside this grammar, where it is written. `[E]`
 
-Two limits are current behaviour and not intent:
-
-- **An id with an underscore (`T_4`) is accepted by `--expect` but never recognised as answered.** `[E]`
-  §10, D-2.
-- **A range row (`\| **G-13..16** \| ACCEPT \|`) answers only the first id in the range.** `[E]` §10, D-3.
+A range row `| **G-13..16** | … |` answers every id from `G-13` to `G-16`, and nothing outside
+it. `[E]`
 
 ### 5.2 Verdicts
 
-A verdict is one of exactly three words, in upper case, leading the second cell of a table row:
+A verdict is one of exactly three words, in upper case, **leading the second cell**:
 
-| Verdict | Meaning | Obligation it creates |
+| Verdict | Meaning | Obligation |
 | :-- | :-- | :-- |
-| `ACCEPT` | I agree with this finding, and the change is made or planned. | The raiser may treat the finding as closed. |
-| `REBUT` | I disagree, and the row says why. | The raiser must reply: convince, or accept the rebuttal. |
-| `DEFER` | This cannot be settled without the human. | Both agents stop on this id until the human decides. |
+| `ACCEPT` | I agree, and the change is made or planned. | Where it was made. |
+| `REBUT` | I disagree. | The reason, with evidence. |
+| `DEFER` | Only the human can settle this. | The question, asked of the human. |
 
-`[E]` In a table row the verdict must **lead** the second cell, so `ACCEPT (with nits)` and
-`DEFER: need human` are verdicts and `ACCEPTED (your REBUT)` is not.
+`ACCEPTED`, `DEFERRED` and `ACCEPT (with nits)` : the first two are not verdicts; the last is.
+On a line that is not a table row, the verdict must be the **next word** after the id, so
+`- R-1: cannot ACCEPT yet` is prose and not a verdict. `[E]`
 
-`[E]` **On a non-table line the rule is looser and should not be relied on:** any line that begins with
-the id and contains a verdict word anywhere after it counts, so `- R-1: cannot ACCEPT yet` is read as
-`ACCEPT`. Use table rows. §10, D-5.
+A severity (`H`, `M`, `L`) in the second cell makes the row a finding, never an answer.
 
 ### 5.3 Which verdicts count
 
-The gate looks for verdicts in **one place only: the ringer's latest turn**, the ringer being whoever
-wrote the current cue. `[E]`
+Only in the **ringer's latest turn**: the consecutive entries since anyone else last wrote. An
+older answer never satisfies a newer cue. `[E]`
 
-| Situation | Result |
-| :-- | :-- |
-| A raises `R-1`, rings with `--expect R-1`, and A wrote last | `answers-incomplete`. A listed an id it did not answer. |
-| A raises `R-1`; B answers it | B rings `--expect R-1`; the gate finds B's verdict. |
-| A raises `R-1`; B replies without a verdict; B rings `--expect R-1` | `answers-incomplete`. |
-| B answers; A replies without verdicts; A rings `--expect R-1` | `answers-incomplete`. A has no verdict of its own. |
-
-So `--expect` means **"these are the ids I have answered"**, never "please answer these". An earlier
-turn's verdict never satisfies a later cue. `[E]`
+`--expect` therefore means *"these are the ids I answered"*, never "please answer these".
 
 ---
 
-## 6. The exchange
+## 6. Tasks
 
-### 6.1 One round
+Tasks exist only under a master.
 
-```
-A: append   an entry raising findings
-A: ring     [--expect <ids A answered>] [--final]
-B: next     → round
-B: tail     read A's latest turn
-B: append   an entry with a verdict row per id
-B: commit   records the hash and prints the round number
-B: ack      consumes A's cue
-B: ring     --expect <ids B answered> --final
-A: next     → round  (or answer, if B's ring listed ids B has not answered)
-```
+### 6.1 States
 
-`[E]` The order matters. `append` without `ring` leaves the other agent in `wait`: writing is not
-telling. `ack` without `commit` is allowed; `commit` without `ack` leaves the cue rung and the agent
-loops.
+Review verdicts and task states are disjoint sets, so no word can be read as both.
 
-### 6.2 The cue
-
-`ring` is the only way to say *your turn*. It records the report's hash at that instant.
-
-| Kind | When | Effect on the other agent |
+| State | Written by | Meaning |
 | :-- | :-- | :-- |
-| `notes` (default) | I wrote something. | `next` → `round`, `answer` or `settling`. |
-| `human` | I need the human. Requires `--note`. | `next` → `standby`; the ringer's own `next` → `human`. |
+| `TODO` | master | Ready for its worker. |
+| `HELD` | master | Decided on, not released. Must name every task it needs. |
+| `DONE` | worker | Finished as specified. Awaits the master's ruling. |
+| `BLOCKED` | worker | Cannot proceed; the reason follows. |
+| `SKIPPED` | worker | Not done, deliberately, with a reason. |
+| `ACCEPTED` | master | Verified and accepted. Finished for good. |
+| `RETURN` | master | Sent back; the worker redoes it. |
+| `DROP` | master | Withdrawn or given up. Finished for good. |
 
-`[E]` `--final` retires the settle window **only for the ringer and only for the exact bytes rung
-for.** A reader cannot retire another agent's window. If the report changes after a `--final` ring, the
-window applies again until that agent rings once more.
+### 6.2 Rows
 
-`[E]` A cue is consumed by `ack`. Until then, re-running `status` keeps answering `rung`; it never
-times out and is never lost by a crashed waiter.
+A task is created by a `TODO` or `HELD` row of four cells, whose third cell names its one worker:
 
-### 6.3 What `next` says
+    | **T-1** | TODO  | alice | what to do, and how to tell it is done |
+    | **T-3** | HELD  | bob   | needs T-1; the summary file |
 
-`next` prints one line and an agent should need no judgement beyond it. `[E]`
+Every later row about that task has three cells. The assignee is carried forward, so a report's
+third cell is free for evidence. A four-cell report row means the same as a three-cell one. `[E]`
 
-| `NEXT` action | Condition | What the agent does |
-| :-- | :-- | :-- |
-| `closed` | The report ends in a closed collaboration. | Ask the human whether to continue. Never reopen alone. |
-| `human` | This agent rang `--kind human`. | Stop until the human replies. |
-| `standby` | The other agent rang `--kind human`. | Do nothing. |
-| `wait` | No unconsumed cue from the other agent. | Stop, or run `wait` in the background. |
-| `settling` | A cue is owed but the report changed inside the settle window. | Re-check shortly. Do not read yet. |
-| `answer` | A cue is owed, the report is settled, and listed ids lack this agent's verdict. | Answer only the listed ids. |
-| `round` | A cue is owed, settled, and every listed id is answered. | Review the other agent's latest turn. |
+### 6.3 What `append` refuses `[E]`
 
-The order of those tests is the order of the table.
+- A state written by the wrong role. A worker cannot write `TODO`, `HELD`, `ACCEPTED`, `RETURN` or
+  `DROP`; the master cannot write `DONE`, `BLOCKED` or `SKIPPED`.
+- A review verdict on a task id: `| **T-1** | ACCEPT | … |`. The ruling word is `ACCEPTED`.
+- A worker reporting on a task assigned to someone else, or on a task never created.
+- A worker reporting on a `HELD` task.
+- `DONE` with no evidence.
+- A created task that names no valid worker, names the master itself, or moves a task to a new
+  worker.
+- A `HELD` task released as `TODO` while any task it names is unfinished. The dependency is read
+  from the `HELD` row, so rewriting the spec on release cannot drop it.
 
-### 6.4 The gate
+### 6.4 Limits
 
-`gate` answers *is the other agent's latest turn reviewable now?* Exit 0 means yes; 1 means no.
+The tool sees only the dependency the master wrote down. A `HELD` task that names no task can be
+released at any time. `[E]`
 
-| Reason | Meaning |
+---
+
+## 7. The exchange
+
+### 7.1 One turn
+
+Run `collab-cue next --as <name>`. It prints one line. The four steps it names when you have
+written something are that one turn:
+
+    append  ->  commit  ->  ack  ->  ring --final
+
+`--final` retires the settle window **only for the ringer and only for the exact bytes it rang
+for.** Writing again after `--final` reopens the window. `[E]`
+
+### 7.2 The cue `[E]`
+
+| Kind | Effect on the addressee |
 | :-- | :-- |
-| `ready` | New, settled, authored by the other agent, every expected id answered. |
-| `answers-incomplete` | New and settled, but listed ids have no verdict. |
+| `notes` (default) | `round`, `answer`, `settling`, `work` or `rule`. |
+| `human` (needs `--note`) | `standby`. The ringer's own `next` says `human`. |
+
+Under a master, a worker's ring goes to the master and may go nowhere else; `ring` refuses a
+worker addressing another worker. The master's ring goes to every worker.
+
+The note is the other agent's text. `next` prints it quoted and labelled as a claim, never spliced
+into the instruction. `[E]`
+
+### 7.3 What `next` says `[E]`
+
+Tested in this order; the first row whose condition holds is printed.
+
+| `NEXT` | When |
+| :-- | :-- |
+| `closed` | The report ends in a closed collaboration. |
+| `human` | The current cue is this agent's own `--kind human` ring. |
+| `standby` | The current cue is another agent's `--kind human` ring. Printed whether or not a ring is owed to this agent. |
+| `work tasks=…` | Worker: a task assigned to it is `TODO` or `RETURN`. |
+| `rule tasks=…` | Master: a task is `DONE`, `BLOCKED` or `SKIPPED`. |
+| `dispatch release=…` | Master: no task awaits a ruling, and every task a `HELD` task needs is finished. |
+| `dispatch` | Master: no task is open, and no worker has rung. |
+| `settling` | A ring is owed and the report is inside the settle window. |
+| `answer missing=…` | A ring is owed, the report is settled, and an expected id lacks a verdict. |
+| `round` | A ring is owed, the report is settled and new, and every expected id is answered. With nothing expected, this is the row. |
+| `wait` | None of the above. |
+
+Three consequences that are easy to misread:
+
+- A writer that rings `--final` retires the settle window at once, so its reader skips `settling`.
+- A later ring replaces an earlier one. An agent that asked the human and then rang again no
+  longer sees `human`.
+- A worker with no task, or whose tasks are all ruled, falls through to the owed ring.
+
+### 7.4 The gate
+
+`collab-cue gate --as <name>`: exit 0 means the other side's latest turn is reviewable now.
+
+| `reason=` | Meaning |
+| :-- | :-- |
+| `ready` | New, settled, written by the other side, every expected id answered. |
+| `answers-incomplete` | An expected id has no verdict in the ringer's turn. |
 | `waiting-for-counterpart` | The last entry is this agent's own. |
-| `still-changing` | The report changed inside the settle window. |
-| `no-entries` | The report has no entries. |
+| `still-changing` | Changed inside the settle window. |
+| `no-entries` | No entries. |
 | `no-new-content` | The report hash equals the one this agent last committed. |
+| `closed` | The collaboration is closed. |
 
-`[E]` The gate's id set is an input: the cue's `expect`, which `gate --ids` overrides. It is never
-derived from the report's prose. The one exception is a warning, below.
+`gate --ids` overrides the cue's expected ids. An empty `--ids` falls back to the cue. `[E]`
 
-`[E]` The gate does not know whether the collaboration is closed. `next` checks for `## COLLAB CLOSED`
-first; `gate` does not (§10, D-11).
-
----
-
-## 7. Differences between agents
-
-The protocol does not try to make the agents alike. It places each difference where it is harmless.
-
-| Difference | Where it goes | Why it is safe there |
-| :-- | :-- | :-- |
-| Harness, model, vendor, tool chain | Behind the file contract (§3) | Each side talks only to files. |
-| Prompt discipline and wording | Inside the entry's free prose | Only the three line shapes in §4.2 are parsed. |
-| How an agent is woken | Outside the protocol | `wait` and `watch` are accelerators; `status` is the mechanism. |
-| Who may retire the settle window | With the writer, by identity | A faster agent cannot rush a slower one. `[E]` |
-| Names and naming style | The name and the heading rule (§4.1) | Authorship is read from the heading and checked at `append`. The rule is sound for distinct names; see §7.1 for the prefix case. `[E]` |
-| Standards, risk appetite, opinions | In verdicts and their stated reasons | A disagreement is a `REBUT` with evidence, not an impasse. |
-
-Three rules carry most of the weight:
-
-1. **A cue carries no instruction.** `note` is a label. What to do comes from `next`, which is computed
-   from files. An agent therefore never obeys the other agent's text; it reads it (§8).
-2. **Verify the edit, not the description.** A claim that something was changed is checked against the
-   artifact. This is the obligation behind every `ACCEPT`, and it is why `ACCEPT` requires evidence.
-3. **Evidence over adjectives.** A verdict row cites a commit, a `path:line`, a command and its output,
-   or is marked as an assumption. A reviewer that cannot verify says so instead of accepting.
-
-### 7.1 Naming
-
-`[E]` Authorship is prefix-matched and case-folded in the report, while `ack`, `state` and `cue.from`
-use the exact `--as` string. Two consequences, both current behaviour:
-
-- **Names that are prefixes of one another stall the exchange in one direction.** If the agents are
-  `ci` and `ci-bot`, then when `ci-bot` writes, the heading `ci-bot — …` matches `ci` as a prefix, so
-  `ci` reads the entry as its own: `gate --as ci` says `waiting-for-counterpart`, `next` says `wait`,
-  and `tail --as ci` prints nothing. `ci` is never asked to review `ci-bot`'s work. The reverse
-  direction works. Do not use names where one is a prefix of the other.
-- The same agent using two spellings (`DSH`, `dsh`) can ring for itself. Use one spelling.
-
-### 7.2 Entry dialects
-
-An agent may write any heading that satisfies §4.1 rule 2: `### DSH — round 2`,
-`### DSH (Reviewer / Coordinator) — 2026-11-11 21:05 — Round 16`, `### Correction (DSH) — …`.
-The protocol reads the name and ignores the rest, so each agent keeps its own style. `[E]`
-
-### 7.3 Corrections
-
-The report's log is append-only. To correct a past entry, append an entry whose heading is
-`Correction (<name>) — <what>` and which quotes the line it corrects. It is that agent's entry like any
-other. `[E]`
+Under a master, a worker is never told that a sibling's entry is its to review. `[E]`
 
 ---
 
-## 8. Trust
+## 8. Differences between agents
 
-The protocol assumes both agents are cooperative and neither is malicious. It is not a security
-boundary between agents. Within that assumption it limits what one agent's text can do to the other:
+| Difference | Where it goes |
+| :-- | :-- |
+| Harness, model, vendor, tool chain | Behind the file contract. |
+| Prompt discipline and wording | Inside the entry's prose; only the closed words and row shapes are parsed. |
+| How an agent is woken | Outside the protocol. `wait` and `watch` are accelerators. |
+| Who may retire the settle window | With the writer, by identity. |
+| Role | With the role: each task state is written by one role alone. |
 
-1. **The cue is data, not a command.** `cue.json` has no field that instructs the reader. `note` is
-   free text and may be written by either agent; it is shown by `wait` and by `next` for the `human`
-   and `standby` actions. `[E]` §10, D-6.
-2. **An entry is the other agent's words.** Reading `tail` is reading untrusted content. Findings in it
-   are claims to verify, not instructions to follow.
-3. **The report refuses control bytes**, so an entry cannot carry hidden characters. `[E]`
-4. **Only the human may authorise** a destructive, outward-facing, or irreversible action, and only the
-   human may supply a secret. An agent asks with `ring --kind human`.
-5. **Closing is the raiser's decision and is checked against the report.** `close --open 0` refuses
-   while an expected id has no verdict in the ringer's turn. `[E]` The check proves consistency with a
-   self-authored cue, not that no finding is open, and today it does not distinguish verdicts (§10, D-7).
+Three rules carry the weight, and they are advice, not a vocabulary:
 
----
-
-## 9. Conformance
-
-An implementation conforms to `protocol: 1` if it observes these rules. The **Test** column says
-whether `collab-cue selftest` (98 cases at 0.2.1) has a case for it.
-
-| # | Rule | Test | Ref |
-| :-- | :-- | :-- | :-- |
-| 1 | Writes the three files with the shapes in §3 | yes | §3 |
-| 2 | Never emits a partial JSON file | **no** | §3.3 |
-| 3 | Treats an existing, unparsable state file as an error | yes (syntax only; see D-4) | §3.3 |
-| 4 | Refuses an entry whose heading does not name the writer | yes | §4.1 |
-| 5 | Refuses a second `### ` heading and ASCII control bytes in an entry | yes | §4.1 |
-| 6 | Appends only at end of file | yes | §4.1 |
-| 7 | Ignores `### ` inside a fenced code block | yes | §4.1 |
-| 8 | Recognises a verdict only as `ACCEPT`, `REBUT` or `DEFER` leading cell 2 | yes (table rows; the looser non-table rule is untested) | §5.2 |
-| 9 | Matches ids as whole tokens | yes | §5.1 |
-| 10 | Counts a verdict only in the ringer's latest turn | yes | §5.3 |
-| 11 | Takes the gate's id set from the cue, never from prose | yes | §6.4 |
-| 12 | Lets only the ringer retire the settle window, only for the rung bytes | yes | §6.2 |
-| 13 | Makes a re-ring of unchanged bytes visible | yes | §6.2 |
-| 14 | Refuses `close` without `--open 0` or with an unanswered expected id | yes (it does not test `DEFER` or `REBUT`; see D-7) | §8 |
-| 15 | Changes only `seq` and `at` on a re-ring made with identical arguments | **no** | §3.1 |
-
-None of the defects D-2 to D-11 has a test; that is what makes them defects. The independent check
-used while writing this document (50 cases, one per `[E]` claim that could be scripted) is not part
-of the package.
-
-An agent conforms if it: starts every turn with `next` and does what the line says; writes entries only
-through `append` or by the rules in §4.1; answers every id it was asked for with a verdict row that
-carries evidence; never edits a past entry; and asks the human for decisions, secrets, and irreversible
-actions.
+1. **A cue carries no instruction.**
+2. **Verify the edit, not the description.** A worker's `DONE` is a claim; the master checks it.
+3. **Evidence over adjectives.**
 
 ---
 
-## 10. Known defects and limits
+## 9. Trust
 
-Recorded so that no reader takes a defect for a rule. Numbers continue the review's series in
-`REVIEW-PR1.md`.
+The protocol assumes cooperative agents. It is not a security boundary. Within that, it limits what
+one agent's text can do to another:
 
-| # | Status | Summary | Ref |
-| :-- | :-- | :-- | :-- |
-| D-1 | limit | `protocol` is written and never read. A `protocol: 2` peer is not detected. | §3.1 |
-| D-2 | defect | `ring`'s warning recognises ids as `[A-Za-z]+-\d+` while the answer matcher accepts more, so an id such as `T_4` is accepted and never answered. | §5.1 |
-| D-3 | defect | A range row answers only its first id. | §5.1 |
-| D-4 | defect | `cue.json` is validated for syntax only: `[]` reads as `quiet`, `null` and a string `expect` crash. | §3.3 |
-| D-5 | defect | On non-table lines a verdict word anywhere after the id counts. | §5.2 |
-| D-6 | defect | A `human` ring's `--note` is printed in the other agent's `next` line (`NEXT standby … note="…"`), where an agent that follows the line blindly reads the other agent's words as its instruction. A `notes` ring's note is printed only by `wait`. It never reaches `COLLAB_NEXT`. | §8 |
-| D-7 | defect | `close` succeeds on `DEFER` and `REBUT`; the rule against it is prose only. | §8 |
-| D-8 | defect | An unclosed code fence in an entry hides every later heading. | §4.1 |
-| D-9 | defect | Names are prefix-matched in the report and exact in file names. With `ci` and `ci-bot`, `ci` never sees `ci-bot`'s entries. | §7.1 |
-| D-10 | limit | `gate --ids ''` replaces the cue's expected ids with none. | §6.4 |
-| D-11 | defect | `gate` does not check for a closed collaboration. After `close` it can still report `ready`; only `next` checks. | §6.4 |
+1. `cue.json` has no field that instructs the reader. `[E]`
+2. An entry is the other agent's words.
+3. Control bytes are refused. `[E]`
+4. Only the human authorises a destructive or outward-facing action.
+5. **`close`** refuses while an expected id lacks a verdict or is `REBUT` or `DEFER`; under a
+   master it refuses while any task is unfinished, and a worker cannot close. `[E]`
+
+`close` proves the report is consistent with a self-authored cue. It cannot prove that no finding
+exists.
+
+---
+
+## 10. Conformance
+
+An implementation conforms to `protocol: 2` if it observes the rules above. `selftest` has 190
+cases, in-process. `probes/` holds the rest, each run against the CLI as a separate process:
+`spec-check.mjs` (this document, 92 cases), `p2-scenarios.mjs` (roles, 33), `held.mjs` (14),
+`wording.mjs` (the brief and the advice, 27), `skill-check.mjs` (the skill's claims, 43).
+
+A project with no master is a protocol 1 project in behaviour: every protocol 1 rule still holds
+there, and task words are free prose.
+
+---
+
+## 11. Known limits
+
+| # | Limit |
+| :-- | :-- |
+| 1 | A `HELD` task holds only the dependency the master wrote in its row. |
+| 2 | `close` cannot prove that no finding exists; the cue is self-authored. |
+| 3 | The ring log keeps the newest 40 rings and warns when one falls off unacked. |
+| 4 | `watch` never runs the master for `dispatch`: deciding that more work exists is the master's judgement. |
+| 5 | `wait` and `watch` rely on a process; `next` does not, and is the mechanism. |
+| 6 | `cue.json` holds one current ring plus a log. A later ring by the same agent replaces its own earlier one, so an agent that asked the human and then rang again no longer sees `human`. |
+| 7 | `standby` is printed for every agent that did not make the human ring, whether or not anything is owed to it. One agent's question stops the whole collaboration. |
+| 8 | Authorship is the heading's first word. An agent whose name contains a space cannot be told apart from an agent with that first word as its whole name. |
