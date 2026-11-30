@@ -808,7 +808,9 @@ function cmdBriefUnderRoles({ report, as, cue }) {
     '',
     'How to write an entry, in order (this is the whole sequence; no other ring is needed):',
     `  1. ${c('append')}    entry on stdin. Its first line is the heading: "### ${as} - <title>".`,
-    '                    Below the heading use "####" for sections; the last one is "#### ${as}" and',
+    // A template literal, not a plain string: as a plain string this printed a literal "${as}", and
+    // one worker in the live run saw the placeholder where its name should be (simulation W9).
+    `                    Below the heading use "####" for sections; the last one is "#### ${as}" and`,
     '                    holds your evidence, one item per line.',
     `  2. ${c('commit')}    records the report as reviewed and prints the round number. This is not a git commit.`,
     `  3. ${c('ack')}       consumes the rings you have read.`,
@@ -1462,7 +1464,11 @@ a${String.fromCharCode(code)}b
       initMaster('boss');
       return !/after every step/.test(peer) && [run(['brief', '--as', 'boss']).out, run(['brief', '--as', 'alice']).out].every((b) => !/after every step/.test(b) && /append[\s\S]*commit[\s\S]*ack[\s\S]*ring --as (?:boss|alice) --final/.test(b) && /A turn is one NEXT line/.test(b));
     })());
-    t('the worker brief does not offer a literal worker named "you" (S2)', !/\| \*\*T-1\*\* \| TODO \| you \|/.test(run(['brief', '--as', 'alice']).out));
+    t('the worker brief does not offer a literal worker named "you" (S2)', !/\|\s*\*\*T-1\*\*\s*\|\s*TODO\s*\|\s*you\s*\|/.test(run(['brief', '--as', 'alice']).out));
+    t('the evidence heading shows the agent\'s own name, not a literal placeholder (W9)', (() => {
+      const out = run(['brief', '--as', 'carol']).out;
+      return !/\$\{as\}/.test(out) && /the last one is "#### carol"/.test(out);
+    })());
 
     /* errors */
     t('a missing report is a clean error', (() => { const r = runCli(['ring', '--as', 'a', '--root', path.join(dir, 'none')]); return r.code === 2 && !/\n\s+at /.test(r.err); })());
